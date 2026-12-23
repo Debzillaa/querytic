@@ -4,12 +4,13 @@ from fastapi import Depends, FastAPI, HTTPException, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api.datasets import router as datasets_router
 from app.api.analytics import router as analytics_router
+from app.api.auth import router as auth_router
 from app.api.datasets import router as datasets_router
 from app.core.database import Base, engine, get_db
 from app.models import conversation as _conversation_model  # noqa: F401
 from app.models import dataset as _dataset_model  # noqa: F401
+from app.models import user as _user_model  # noqa: F401
 
 
 @asynccontextmanager
@@ -27,6 +28,7 @@ app = FastAPI(
 
 app.include_router(datasets_router)
 app.include_router(analytics_router)
+app.include_router(auth_router)
 
 
 @app.get("/health")
