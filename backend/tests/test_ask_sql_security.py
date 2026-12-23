@@ -7,7 +7,9 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.api.analytics import router as analytics_router
+from app.api.auth import get_current_user
 from app.core.database import get_db, get_readonly_db
+from app.core.rate_limit import llm_rate_limiter
 from app.llm.base import LLMProvider
 from app.schemas.nl_query import AnalyticalPlan, SQLGenerationPlan
 
@@ -82,11 +84,13 @@ class FakeReadOnlyDB:
 
 @pytest.fixture
 def isolated_app():
+    llm_rate_limiter.reset()
     # Mount only analytics_router so startup lifespan does not connect to PostgreSQL
     app = FastAPI()
     app.include_router(analytics_router)
     yield app
     app.dependency_overrides.clear()
+    llm_rate_limiter.reset()
 
 
 @pytest.mark.parametrize(
@@ -104,14 +108,21 @@ def test_ask_sql_blocks_compromised_llm_before_db_execution(
     injected_sql,
 ):
     dataset_id = uuid4()
+    owner = SimpleNamespace(
+        id=uuid4(),
+        email="owner@querytic.dev",
+        is_active=True,
+    )
     dataset = SimpleNamespace(
         id=dataset_id,
+        owner_id=owner.id,
         table_name="ds_testtable",
         original_filename="sales.csv",
         row_count=10,
     )
     fake_ro_db = FakeReadOnlyDB()
 
+    isolated_app.dependency_overrides[get_current_user] = lambda: owner
     isolated_app.dependency_overrides[get_db] = lambda: FakeDB(dataset)
     isolated_app.dependency_overrides[get_readonly_db] = lambda: fake_ro_db
     monkeypatch.setattr(
@@ -139,8 +150,14 @@ def test_ask_sql_happy_path_returns_chart_and_conversation_id(
 ):
     dataset_id = uuid4()
     conv_id = uuid4()
+    owner = SimpleNamespace(
+        id=uuid4(),
+        email="owner@querytic.dev",
+        is_active=True,
+    )
     dataset = SimpleNamespace(
         id=dataset_id,
+        owner_id=owner.id,
         table_name="ds_testtable",
         original_filename="sales.csv",
         row_count=25,
@@ -152,6 +169,7 @@ def test_ask_sql_happy_path_returns_chart_and_conversation_id(
         ]
     )
 
+    isolated_app.dependency_overrides[get_current_user] = lambda: owner
     isolated_app.dependency_overrides[get_db] = lambda: FakeDB(dataset)
     isolated_app.dependency_overrides[get_readonly_db] = lambda: fake_ro_db
     monkeypatch.setattr(

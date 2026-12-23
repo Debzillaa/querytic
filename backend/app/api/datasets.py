@@ -6,8 +6,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.api.auth import get_current_user
+from app.api.deps import get_owned_dataset
 from app.core.database import get_db
 from app.models.dataset import Dataset
+from app.models.user import User
 from app.schemas.dataset import (
     DatasetProfileResponse,
     DatasetSummary,
@@ -34,11 +37,18 @@ CHUNK_SIZE = 1024 * 1024  # Read 1 MB at a time
     response_model=list[DatasetSummary],
     status_code=status.HTTP_200_OK,
 )
-def list_datasets(db: Session = Depends(get_db)):
+def list_datasets(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """
-    Return all uploaded datasets ordered by most recent first.
+    Return the authenticated user's uploaded datasets ordered by most recent first.
     """
-    stmt = select(Dataset).order_by(Dataset.created_at.desc())
+    stmt = (
+        select(Dataset)
+        .where(Dataset.owner_id == current_user.id)
+        .order_by(Dataset.created_at.desc())
+    )
     return db.scalars(stmt).all()
 
 
@@ -50,10 +60,11 @@ def list_datasets(db: Session = Depends(get_db)):
 async def upload_dataset(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
-    Upload a CSV dataset, validate it, persist rows + metadata in PostgreSQL,
-    and return basic metadata.
+    Upload a CSV dataset, validate it, persist rows + metadata in PostgreSQL
+    scoped to the authenticated user, and return basic metadata.
     """
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(
@@ -104,6 +115,7 @@ async def upload_dataset(
         save_dataframe_to_postgres(df, table_name, db)
         dataset_record = Dataset(
             id=dataset_uuid,
+            owner_id=current_user.id,
             original_filename=file.filename,
             table_name=table_name,
             size_bytes=total_bytes,
@@ -137,10 +149,17 @@ async def upload_dataset(
     response_model=DatasetProfileResponse,
     status_code=status.HTTP_200_OK,
 )
-def get_dataset_profile(dataset_id: UUID):
+def get_dataset_profile(
+    dataset_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """
-    Generate and return a statistical profile for an uploaded dataset.
+    Generate and return a statistical profile for an uploaded dataset owned by
+    the authenticated user.
     """
+    get_owned_dataset(dataset_id, current_user, db)
+
     file_path = DATA_DIR / f"{dataset_id}.csv"
     if not file_path.exists():
         raise HTTPException(

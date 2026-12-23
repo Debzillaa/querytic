@@ -1,3 +1,5 @@
+from app.core.rate_limit import enforce_auth_rate_limit
+
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -52,6 +54,7 @@ def get_current_user(
     "/register",
     response_model=UserResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(enforce_auth_rate_limit)],
 )
 def register_user(
     payload: UserRegisterRequest,
@@ -94,6 +97,7 @@ def register_user(
     "/login",
     response_model=TokenResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(enforce_auth_rate_limit)],
 )
 def login(
     form_data: OAuth2PasswordRequestForm = Depends(),

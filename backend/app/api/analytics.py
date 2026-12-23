@@ -11,9 +11,11 @@ from app.analytics.stats_engine import (
     compute_timeseries,
     load_table_as_dataframe,
 )
+from app.api.auth import get_current_user
+from app.api.deps import enforce_llm_rate_limit, get_owned_dataset
 from app.core.database import get_db, get_readonly_db
 from app.llm.factory import get_llm_provider
-from app.models.dataset import Dataset
+from app.models.user import User
 from app.schemas.analytics import (
     AnalyticsQueryRequest,
     AnalyticsQueryResponse,
@@ -21,11 +23,6 @@ from app.schemas.analytics import (
     CorrelationResponse,
     TimeSeriesRequest,
     TimeSeriesResponse,
-)
-from app.schemas.nl_query import NLQueryRequest, NLQueryResponse
-from app.services.nl_analytics_service import (
-    answer_natural_language_question,
-    answer_question_with_sql,
 )
 from app.schemas.nl_query import (
     ConversationDetail,
@@ -40,6 +37,10 @@ from app.services.conversation_service import (
     list_dataset_conversations,
     save_conversation_turn,
 )
+from app.services.nl_analytics_service import (
+    answer_natural_language_question,
+    answer_question_with_sql,
+)
 
 router = APIRouter(prefix="/api/datasets", tags=["Analytics"])
 
@@ -51,25 +52,21 @@ router = APIRouter(prefix="/api/datasets", tags=["Analytics"])
 )
 def query_dataset(
     dataset_id: UUID,
-    query: AnalyticsQueryRequest,
+    request: AnalyticsQueryRequest,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
-    Execute a structured analytical query (filter, group, aggregate, sort)
-    against an uploaded dataset's PostgreSQL table.
+    Execute a structured, parameterized analytical query (filters, groupings,
+    aggregations, sorting, and limit) against an owned dataset.
     """
-    dataset = db.get(Dataset, dataset_id)
-    if not dataset:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Dataset '{dataset_id}' not found.",
-        )
+    dataset = get_owned_dataset(dataset_id, current_user, db)
 
     try:
         generated_sql, columns, rows = build_and_execute_query(
             db=db,
             table_name=dataset.table_name,
-            query=query,
+            query=request,
         )
     except ValueError as exc:
         raise HTTPException(
@@ -90,6 +87,7 @@ def query_dataset(
         rows=rows,
     )
 
+
 @router.get(
     "/{dataset_id}/correlations",
     response_model=CorrelationResponse,
@@ -99,16 +97,12 @@ def get_dataset_correlations(
     dataset_id: UUID,
     method: CorrelationMethod = Query(default="pearson"),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Compute a correlation matrix and top correlated pairs across numeric columns.
     """
-    dataset = db.get(Dataset, dataset_id)
-    if not dataset:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Dataset '{dataset_id}' not found.",
-        )
+    dataset = get_owned_dataset(dataset_id, current_user, db)
 
     try:
         df = load_table_as_dataframe(db, dataset.table_name)
@@ -137,16 +131,12 @@ def get_dataset_timeseries(
     dataset_id: UUID,
     request: TimeSeriesRequest,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Resample a numeric column over a date column at the requested frequency.
     """
-    dataset = db.get(Dataset, dataset_id)
-    if not dataset:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Dataset '{dataset_id}' not found.",
-        )
+    dataset = get_owned_dataset(dataset_id, current_user, db)
 
     try:
         df = load_table_as_dataframe(db, dataset.table_name)
@@ -172,26 +162,24 @@ def get_dataset_timeseries(
         points=points,
     )
 
+
 @router.post(
     "/{dataset_id}/ask",
     response_model=NLQueryResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(enforce_llm_rate_limit)],
 )
 def ask_dataset_question(
     dataset_id: UUID,
     request: NLQueryRequest,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Answer a natural-language question (with optional follow-up conversation context)
     using a controlled LLM -> structured analytical plan -> parameterized SQL pipeline.
     """
-    dataset = db.get(Dataset, dataset_id)
-    if not dataset:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Dataset '{dataset_id}' not found.",
-        )
+    dataset = get_owned_dataset(dataset_id, current_user, db)
 
     conversation = None
     conversation_context = ""
@@ -243,23 +231,20 @@ def ask_dataset_question(
     "/{dataset_id}/ask-sql",
     response_model=NLQueryResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(enforce_llm_rate_limit)],
 )
 def ask_dataset_with_sql(
     dataset_id: UUID,
     request: NLQueryRequest,
     db: Session = Depends(get_db),
     readonly_db: Session = Depends(get_readonly_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Answer a complex natural-language question (with optional follow-up conversation context)
     by generating PostgreSQL SQL, validating its AST, and executing it read-only.
     """
-    dataset = db.get(Dataset, dataset_id)
-    if not dataset:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Dataset '{dataset_id}' not found.",
-        )
+    dataset = get_owned_dataset(dataset_id, current_user, db)
 
     conversation = None
     conversation_context = ""
@@ -322,14 +307,10 @@ def ask_dataset_with_sql(
 def get_conversations(
     dataset_id: UUID,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """List saved analytics conversations for a dataset, newest first."""
-    dataset = db.get(Dataset, dataset_id)
-    if not dataset:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Dataset '{dataset_id}' not found.",
-        )
+    get_owned_dataset(dataset_id, current_user, db)
     return list_dataset_conversations(db, dataset_id)
 
 
@@ -342,8 +323,10 @@ def get_conversation(
     dataset_id: UUID,
     conversation_id: UUID,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Return full turn-by-turn history for a specific dataset conversation."""
+    get_owned_dataset(dataset_id, current_user, db)
     try:
         return get_conversation_detail(db, dataset_id, conversation_id)
     except LookupError as exc:

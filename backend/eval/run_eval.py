@@ -17,6 +17,7 @@ from app.analytics.sql_validator import SQLValidationError, validate_and_prepare
 from app.core.database import ReadOnlySessionLocal, SessionLocal
 from app.llm.factory import get_llm_provider
 from app.models.dataset import Dataset
+from app.models.user import User
 from app.services.dataset_service import (
     load_csv,
     sanitize_column_names,
@@ -141,6 +142,7 @@ def run_evaluation(delay_seconds: float = 2.0, save_report: bool = True) -> dict
     db = SessionLocal()
     readonly_db = ReadOnlySessionLocal()
     report_items: list[dict[str, Any]] = []
+    eval_user: User | None = None
 
     try:
         # 1. Load benchmark CSV into a temporary PostgreSQL table
@@ -148,8 +150,18 @@ def run_evaluation(delay_seconds: float = 2.0, save_report: bool = True) -> dict
         df.columns = sanitize_column_names(df.columns.tolist())
         save_dataframe_to_postgres(df, table_name, db)
 
+        eval_user = User(
+            id=uuid4(),
+            email=f"eval_{dataset_uuid.hex[:12]}@querytic.dev",
+            hashed_password="!eval-only-non-loginable",
+            is_active=False,
+        )
+        db.add(eval_user)
+        db.flush()
+
         dataset = Dataset(
             id=dataset_uuid,
+            owner_id=eval_user.id,
             original_filename=FIXTURE_CSV.name,
             table_name=table_name,
             size_bytes=FIXTURE_CSV.stat().st_size,
@@ -319,8 +331,10 @@ def run_evaluation(delay_seconds: float = 2.0, save_report: bool = True) -> dict
             db.rollback()
             db.execute(text(f'DROP TABLE IF EXISTS "{table_name}"'))
             db.execute(delete(Dataset).where(Dataset.id == dataset_uuid))
+            if eval_user is not None:
+                db.execute(delete(User).where(User.id == eval_user.id))
             db.commit()
-            print(f"Cleaned up temporary table '{table_name}'.")
+            print(f"Cleaned up temporary table '{table_name}' and eval user.")
         finally:
             db.close()
 
