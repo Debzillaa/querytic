@@ -1,0 +1,17 @@
+order_id,order_date,product,category,region,quantity,unit_price,revenue,customer_email
+1001,2024-01-15,Laptop Pro,Electronics,North,2,1200.00,2400.00,alice@acme.com
+1002,2024-01-20,Wireless Mouse,Accessories,South,5,25.00,125.00,bob@example.org
+1003,2024-02-05,Mechanical Keyboard,Accessories,North,3,100.00,300.00,carol@acme.com
+1004,2024-02-18,Monitor 27,Electronics,East,2,350.00,700.00,dave@startup.io
+1005,2024-03-10,Laptop Pro,Electronics,West,1,1200.00,1200.00,eve@example.org
+1006,2024-03-22,USB-C Hub,Accessories,South,4,45.00,180.00,frank@acme.com
+1007,2024-04-04,Standing Desk,Furniture,North,1,500.00,500.00,grace@corp.net
+1008,2024-04-19,Ergonomic Chair,Furniture,East,2,300.00,600.00,heidi@acme.com
+1009,2024-05-03,Monitor 27,Electronics,South,3,350.00,1050.00,ivan@example.org
+1010,2024-05-27,Wireless Mouse,Accessories,West,10,25.00,250.00,judy@startup.io
+1011,2025-01-11,Laptop Pro,Electronics,East,2,1200.00,2400.00,mallory@acme.com
+1012,2025-02-14,Ergonomic Chair,Furniture,North,1,300.00,300.00,niaj@corp.net
+1013,2025-03-08,Standing Desk,Furniture,West,2,500.00,1000.00,olivia@example.org
+1014,2025-04-17,Mechanical Keyboard,Accessories,South,4,100.00,400.00,peggy@acme.com
+1015,2025-05-21,Monitor 27,Electronics,North,1,350.00,350.00,quentin@startup.io
+1016,2025-06-09,USB-C Hub,Accessories,East,6,45.00,270.00,rupert@example.org
