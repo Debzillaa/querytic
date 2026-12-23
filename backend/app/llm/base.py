@@ -8,7 +8,12 @@ class LLMProvider(ABC):
     """Provider-agnostic interface for LLM analytical planning and explanation."""
 
     @abstractmethod
-    def generate_plan(self, question: str, schema_context: str) -> AnalyticalPlan:
+    def generate_plan(
+        self,
+        question: str,
+        schema_context: str,
+        conversation_context: str = "",
+    ) -> AnalyticalPlan:
         """Translate a natural-language question into a structured AnalyticalPlan."""
 
     @abstractmethod
@@ -17,6 +22,7 @@ class LLMProvider(ABC):
         question: str,
         schema_context: str,
         table_name: str,
+        conversation_context: str = "",
     ) -> SQLGenerationPlan:
         """Translate a natural-language question into a single PostgreSQL SELECT query."""
 

@@ -27,6 +27,19 @@ from app.services.nl_analytics_service import (
     answer_natural_language_question,
     answer_question_with_sql,
 )
+from app.schemas.nl_query import (
+    ConversationDetail,
+    ConversationSummary,
+    NLQueryRequest,
+    NLQueryResponse,
+)
+from app.services.conversation_service import (
+    build_conversation_context,
+    get_conversation_detail,
+    get_existing_conversation,
+    list_dataset_conversations,
+    save_conversation_turn,
+)
 
 router = APIRouter(prefix="/api/datasets", tags=["Analytics"])
 
@@ -170,8 +183,8 @@ def ask_dataset_question(
     db: Session = Depends(get_db),
 ):
     """
-    Answer a natural-language question about a dataset using a controlled
-    LLM -> structured analytical plan -> parameterized SQL pipeline.
+    Answer a natural-language question (with optional follow-up conversation context)
+    using a controlled LLM -> structured analytical plan -> parameterized SQL pipeline.
     """
     dataset = db.get(Dataset, dataset_id)
     if not dataset:
@@ -180,24 +193,51 @@ def ask_dataset_question(
             detail=f"Dataset '{dataset_id}' not found.",
         )
 
+    conversation = None
+    conversation_context = ""
+    if request.conversation_id is not None:
+        try:
+            conversation = get_existing_conversation(
+                db, dataset_id, request.conversation_id
+            )
+            conversation_context = build_conversation_context(db, conversation.id)
+        except LookupError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=str(exc),
+            ) from exc
+
     try:
         llm = get_llm_provider()
-        return answer_natural_language_question(
+        response = answer_natural_language_question(
             db=db,
             dataset=dataset,
             question=request.question,
             llm=llm,
+            conversation_context=conversation_context,
         )
+        saved_conv = save_conversation_turn(
+            db=db,
+            dataset_id=dataset_id,
+            conversation=conversation,
+            question=request.question,
+            response=response,
+            mode="plan",
+        )
+        response.conversation_id = saved_conv.id
+        return response
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
     except Exception as exc:
+        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"LLM pipeline failed: {exc.__class__.__name__}: {exc}",
         ) from exc
+
 
 @router.post(
     "/{dataset_id}/ask-sql",
@@ -211,8 +251,8 @@ def ask_dataset_with_sql(
     readonly_db: Session = Depends(get_readonly_db),
 ):
     """
-    Answer a complex natural-language question by generating PostgreSQL SQL,
-    validating its AST, and executing it on a read-only database connection.
+    Answer a complex natural-language question (with optional follow-up conversation context)
+    by generating PostgreSQL SQL, validating its AST, and executing it read-only.
     """
     dataset = db.get(Dataset, dataset_id)
     if not dataset:
@@ -221,27 +261,93 @@ def ask_dataset_with_sql(
             detail=f"Dataset '{dataset_id}' not found.",
         )
 
+    conversation = None
+    conversation_context = ""
+    if request.conversation_id is not None:
+        try:
+            conversation = get_existing_conversation(
+                db, dataset_id, request.conversation_id
+            )
+            conversation_context = build_conversation_context(db, conversation.id)
+        except LookupError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=str(exc),
+            ) from exc
+
     try:
         llm = get_llm_provider()
-        return answer_question_with_sql(
+        response = answer_question_with_sql(
             db=db,
             readonly_db=readonly_db,
             dataset=dataset,
             question=request.question,
             llm=llm,
+            conversation_context=conversation_context,
         )
+        saved_conv = save_conversation_turn(
+            db=db,
+            dataset_id=dataset_id,
+            conversation=conversation,
+            question=request.question,
+            response=response,
+            mode="sql",
+        )
+        response.conversation_id = saved_conv.id
+        return response
     except (SQLValidationError, ValueError) as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
     except SQLAlchemyError as exc:
+        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"SQL execution failed: {exc.__class__.__name__}",
         ) from exc
     except Exception as exc:
+        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"LLM SQL pipeline failed: {exc.__class__.__name__}: {exc}",
+        ) from exc
+
+
+@router.get(
+    "/{dataset_id}/conversations",
+    response_model=list[ConversationSummary],
+    status_code=status.HTTP_200_OK,
+)
+def get_conversations(
+    dataset_id: UUID,
+    db: Session = Depends(get_db),
+):
+    """List saved analytics conversations for a dataset, newest first."""
+    dataset = db.get(Dataset, dataset_id)
+    if not dataset:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Dataset '{dataset_id}' not found.",
+        )
+    return list_dataset_conversations(db, dataset_id)
+
+
+@router.get(
+    "/{dataset_id}/conversations/{conversation_id}",
+    response_model=ConversationDetail,
+    status_code=status.HTTP_200_OK,
+)
+def get_conversation(
+    dataset_id: UUID,
+    conversation_id: UUID,
+    db: Session = Depends(get_db),
+):
+    """Return full turn-by-turn history for a specific dataset conversation."""
+    try:
+        return get_conversation_detail(db, dataset_id, conversation_id)
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
         ) from exc

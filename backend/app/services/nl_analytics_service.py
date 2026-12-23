@@ -35,14 +35,18 @@ def answer_natural_language_question(
     dataset: Dataset,
     question: str,
     llm: LLMProvider,
+    conversation_context: str = "",
 ) -> NLQueryResponse:
     """
     Full controlled NL -> Structured Plan -> SQL Execution -> Explanation pipeline.
     """
     schema_context = _build_schema_context(db, dataset)
 
-    # 1. Ask LLM for a structured analytical plan (no raw SQL)
-    plan = llm.generate_plan(question=question, schema_context=schema_context)
+    plan = llm.generate_plan(
+        question=question,
+        schema_context=schema_context,
+        conversation_context=conversation_context,
+    )
 
     # 2. Validate & execute via our safe Step 8 query engine
     generated_sql, columns, rows = build_and_execute_query(
@@ -89,17 +93,18 @@ def answer_question_with_sql(
     dataset: Dataset,
     question: str,
     llm: LLMProvider,
+    conversation_context: str = "",
 ) -> NLQueryResponse:
     """
     Controlled NL -> PostgreSQL SQL -> AST Validation -> Read-Only Execution -> Explanation.
     """
     schema_context = _build_schema_context(db, dataset)
 
-    # 1. Generate raw PostgreSQL SQL via LLM
     plan = llm.generate_sql(
         question=question,
         schema_context=schema_context,
         table_name=dataset.table_name,
+        conversation_context=conversation_context,
     )
 
     # 2. Parse AST and enforce strict read-only & single-table rules

@@ -8,7 +8,8 @@ from app.api.datasets import router as datasets_router
 from app.api.analytics import router as analytics_router
 from app.api.datasets import router as datasets_router
 from app.core.database import Base, engine, get_db
-from app.models import dataset as _dataset_model  # noqa: F401 (registers model with Base)
+from app.models import conversation as _conversation_model  # noqa: F401
+from app.models import dataset as _dataset_model  # noqa: F401
 
 
 @asynccontextmanager
