@@ -1,3 +1,5 @@
+from app.analytics.viz_engine import recommend_chart
+
 import json
 import math
 from typing import Any
@@ -57,6 +59,12 @@ def answer_natural_language_question(
         rows=rows,
     )
 
+    chart = recommend_chart(
+        columns=columns,
+        rows=rows,
+        title=plan.intent_summary,
+    )
+
     return NLQueryResponse(
         dataset_id=str(dataset.id),
         question=question,
@@ -66,6 +74,7 @@ def answer_natural_language_question(
         columns=columns,
         rows=rows,
         explanation=explanation,
+        chart=chart,
     )
 
 def _sanitize_value(value: Any) -> Any:
@@ -115,6 +124,12 @@ def answer_question_with_sql(
         rows=rows,
     )
 
+    chart = recommend_chart(
+        columns=columns,
+        rows=rows,
+        title=plan.intent_summary,
+    )
+
     return NLQueryResponse(
         dataset_id=str(dataset.id),
         question=question,
@@ -124,4 +139,5 @@ def answer_question_with_sql(
         columns=columns,
         rows=rows,
         explanation=explanation,
+        chart=chart,
     )

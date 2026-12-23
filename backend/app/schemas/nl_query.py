@@ -1,8 +1,20 @@
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from app.schemas.analytics import AnalyticsQueryRequest
+
+ChartType = Literal["bar", "line", "scatter", "histogram"]
+
+
+class ChartSpec(BaseModel):
+    chart_type: ChartType
+    title: str
+    x_axis: str
+    y_axis: str | None = None
+    x_label: str
+    y_label: str | None = None
+    reason: str
 
 
 class NLQueryRequest(BaseModel):
@@ -15,6 +27,7 @@ class AnalyticalPlan(BaseModel):
         description="One-sentence summary of what the query computes to answer the question.",
     )
     query: AnalyticsQueryRequest
+
 
 class SQLGenerationPlan(BaseModel):
     intent_summary: str = Field(
@@ -36,3 +49,4 @@ class NLQueryResponse(BaseModel):
     columns: list[str]
     rows: list[dict[str, Any]]
     explanation: str
+    chart: ChartSpec | None = None
