@@ -1,5 +1,3 @@
-from contextlib import asynccontextmanager
-
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
@@ -9,19 +7,9 @@ from app.api.analytics import router as analytics_router
 from app.api.auth import router as auth_router
 from app.api.datasets import router as datasets_router
 from app.core.config import settings
-from app.core.database import Base, engine, get_db
-from app.models import conversation as _conversation_model  # noqa: F401
-from app.models import dataset as _dataset_model  # noqa: F401
-from app.models import user as _user_model  # noqa: F401
+from app.core.database import get_db
 
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    yield
-
-
-app = FastAPI(title="Querytic API", lifespan=lifespan)
+app = FastAPI(title="Querytic API")
 
 app.add_middleware(
     CORSMiddleware,
