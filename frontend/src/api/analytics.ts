@@ -35,3 +35,15 @@ export function fetchConversationDetail(
     `/api/datasets/${datasetId}/conversations/${conversationId}`,
   );
 }
+
+export function deleteConversation(
+  datasetId: string,
+  conversationId: string,
+): Promise<void> {
+  return apiRequest<void>(
+    `/api/datasets/${datasetId}/conversations/${conversationId}`,
+    {
+      method: "DELETE",
+    },
+  );
+}

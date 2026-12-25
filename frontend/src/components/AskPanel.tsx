@@ -6,6 +6,7 @@ import {
   MessageSquarePlus,
   Send,
   Sparkles,
+  Trash2,
   User as UserIcon,
 } from "lucide-react";
 import {
@@ -19,6 +20,7 @@ import {
 
 import {
   askDataset,
+  deleteConversation,
   fetchConversationDetail,
   listConversations,
 } from "../api/analytics";
@@ -98,6 +100,10 @@ export function AskPanel({ datasetId, datasetName }: AskPanelProps) {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [confirmDeleteConvId, setConfirmDeleteConvId] = useState<string | null>(
+    null,
+  );
+  const [deletingConvId, setDeletingConvId] = useState<string | null>(null);
 
   const [activeConversationId, setActiveConversationId] = useState<
     string | null
@@ -139,9 +145,10 @@ export function AskPanel({ datasetId, datasetName }: AskPanelProps) {
   }, [turns.length, pendingQuestion]);
 
   async function handleSelectConversation(conversationId: string) {
-    if (isSending) return;
+    if (isSending || deletingConvId !== null) return;
     const reqId = ++loadSeqRef.current;
     setError(null);
+    setConfirmDeleteConvId(null);
     setActiveConversationId(conversationId);
     setThreadLoading(true);
 
@@ -168,9 +175,33 @@ export function AskPanel({ datasetId, datasetName }: AskPanelProps) {
     if (isSending) return;
     loadSeqRef.current += 1;
     setActiveConversationId(null);
+    setConfirmDeleteConvId(null);
     setTurns([]);
     setError(null);
     setThreadLoading(false);
+  }
+
+  async function handleConfirmDeleteConversation(conversationId: string) {
+    if (isSending || deletingConvId !== null) return;
+    setHistoryError(null);
+    setDeletingConvId(conversationId);
+
+    try {
+      await deleteConversation(datasetId, conversationId);
+      setConversations((prev) => prev.filter((c) => c.id !== conversationId));
+      setConfirmDeleteConvId(null);
+      if (activeConversationId === conversationId) {
+        handleNewConversation();
+      }
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setHistoryError(err.message);
+      } else {
+        setHistoryError("Failed to delete conversation.");
+      }
+    } finally {
+      setDeletingConvId(null);
+    }
   }
 
   async function submitQuestion(rawText: string) {
@@ -200,7 +231,6 @@ export function AskPanel({ datasetId, datasetName }: AskPanelProps) {
       }
       void refreshConversations();
     } catch (err) {
-      // Restore the prompt so the user can edit or retry after 429/502/400 errors
       setQuestion(trimmed);
       if (err instanceof ApiError) {
         setError(err.message);
@@ -246,6 +276,15 @@ export function AskPanel({ datasetId, datasetName }: AskPanelProps) {
         </div>
 
         <div className="max-h-40 flex-1 overflow-y-auto p-2 lg:max-h-none">
+          {historyError && (
+            <div
+              role="alert"
+              className="mb-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300"
+            >
+              {historyError}
+            </div>
+          )}
+
           {historyLoading ? (
             <div className="space-y-1.5 p-1">
               {[1, 2, 3].map((idx) => (
@@ -255,8 +294,6 @@ export function AskPanel({ datasetId, datasetName }: AskPanelProps) {
                 />
               ))}
             </div>
-          ) : historyError ? (
-            <p className="p-2 text-xs text-rose-300">{historyError}</p>
           ) : conversations.length === 0 ? (
             <p className="p-3 text-center text-xs text-slate-500">
               No saved conversations yet.
@@ -265,28 +302,79 @@ export function AskPanel({ datasetId, datasetName }: AskPanelProps) {
             <ul className="space-y-1">
               {conversations.map((conv) => {
                 const isActive = conv.id === activeConversationId;
+                const isConfirming = confirmDeleteConvId === conv.id;
+                const isDeleting = deletingConvId === conv.id;
+
                 return (
-                  <li key={conv.id}>
-                    <button
-                      type="button"
-                      disabled={isSending}
-                      onClick={() => void handleSelectConversation(conv.id)}
-                      className={`w-full rounded-lg border px-2.5 py-2 text-left transition disabled:opacity-60 ${
-                        isActive
-                          ? "border-indigo-500/50 bg-indigo-500/10 text-white"
-                          : "border-transparent text-slate-300 hover:border-slate-800 hover:bg-slate-900"
-                      }`}
-                    >
-                      <p
-                        className="truncate text-xs font-medium"
-                        title={conv.title}
+                  <li
+                    key={conv.id}
+                    className={`group rounded-lg border transition ${
+                      isActive
+                        ? "border-indigo-500/50 bg-indigo-500/10 text-white"
+                        : "border-transparent text-slate-300 hover:border-slate-800 hover:bg-slate-900"
+                    }`}
+                  >
+                    <div className="flex items-start gap-1 px-2 py-1.5">
+                      <button
+                        type="button"
+                        disabled={isSending || isDeleting}
+                        onClick={() => void handleSelectConversation(conv.id)}
+                        className="min-w-0 flex-1 text-left disabled:opacity-60"
                       >
-                        {conv.title}
-                      </p>
-                      <p className="mt-0.5 text-[10px] text-slate-500">
-                        {formatDate(conv.created_at)}
-                      </p>
-                    </button>
+                        <p
+                          className="truncate text-xs font-medium"
+                          title={conv.title}
+                        >
+                          {conv.title}
+                        </p>
+                        <p className="mt-0.5 text-[10px] text-slate-500">
+                          {formatDate(conv.created_at)}
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isSending || deletingConvId !== null}
+                        title="Delete conversation"
+                        aria-label={`Delete conversation ${conv.title}`}
+                        onClick={() => {
+                          setHistoryError(null);
+                          setConfirmDeleteConvId(isConfirming ? null : conv.id);
+                        }}
+                        className="shrink-0 rounded p-1 text-slate-500 transition hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-40 lg:opacity-0 lg:group-focus-within:opacity-100 lg:group-hover:opacity-100"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+
+                    {isConfirming && (
+                      <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 px-2.5 py-1.5 text-[10px]">
+                        <span className="text-slate-300">Delete chat?</span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => setConfirmDeleteConvId(null)}
+                            className="rounded border border-slate-700 px-1.5 py-0.5 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() =>
+                              void handleConfirmDeleteConversation(conv.id)
+                            }
+                            className="inline-flex items-center gap-1 rounded bg-rose-600 px-1.5 py-0.5 font-medium text-white hover:bg-rose-500 disabled:opacity-60"
+                          >
+                            {isDeleting && (
+                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                            )}
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </li>
                 );
               })}
@@ -335,7 +423,6 @@ export function AskPanel({ datasetId, datasetName }: AskPanelProps) {
             <>
               {turns.map((turn) => (
                 <div key={turn.id} className="space-y-3">
-                  {/* User prompt */}
                   <div className="flex items-start justify-end gap-2.5">
                     <div className="max-w-2xl rounded-2xl rounded-tr-sm bg-indigo-600 px-4 py-2.5 text-sm text-white">
                       {turn.question}
@@ -345,7 +432,6 @@ export function AskPanel({ datasetId, datasetName }: AskPanelProps) {
                     </div>
                   </div>
 
-                  {/* Assistant answer */}
                   <div className="flex items-start gap-2.5">
                     <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-500/15 text-indigo-400 ring-1 ring-indigo-500/30">
                       <Bot className="h-3.5 w-3.5" />

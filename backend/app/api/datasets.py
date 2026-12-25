@@ -1,11 +1,22 @@
 from pathlib import Path
+import re
+import tempfile
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from sqlalchemy import select
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Response,
+    UploadFile,
+    status,
+)
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.analytics.stats_engine import load_table_as_dataframe
 from app.api.auth import get_current_user
 from app.api.deps import get_owned_dataset
 from app.core.database import get_db
@@ -25,8 +36,8 @@ from app.services.profiling_service import generate_dataset_profile
 
 router = APIRouter(prefix="/api/datasets", tags=["Datasets"])
 
-DATA_DIR = Path(__file__).resolve().parents[3] / "data"
-DATA_DIR.mkdir(parents=True, exist_ok=True)
+LEGACY_DATA_DIR = Path(__file__).resolve().parents[3] / "data"
+SAFE_TABLE_NAME_PATTERN = re.compile(r"^ds_[a-zA-Z0-9_]+$")
 
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB limit
 CHUNK_SIZE = 1024 * 1024  # Read 1 MB at a time
@@ -63,8 +74,8 @@ async def upload_dataset(
     current_user: User = Depends(get_current_user),
 ):
     """
-    Upload a CSV dataset, validate it, persist rows + metadata in PostgreSQL
-    scoped to the authenticated user, and return basic metadata.
+    Upload a CSV dataset, validate it via a temporary file, persist rows and
+    metadata in PostgreSQL scoped to the authenticated user, and discard the temp file.
     """
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(
@@ -75,11 +86,14 @@ async def upload_dataset(
     dataset_uuid = uuid4()
     dataset_id = str(dataset_uuid)
     table_name = f"ds_{dataset_uuid.hex}"
-    destination = DATA_DIR / f"{dataset_id}.csv"
     total_bytes = 0
+    temp_path: Path | None = None
 
     try:
-        with destination.open("wb") as buffer:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", suffix=".csv", delete=False
+        ) as buffer:
+            temp_path = Path(buffer.name)
             while chunk := await file.read(CHUNK_SIZE):
                 total_bytes += len(chunk)
                 if total_bytes > MAX_FILE_SIZE_BYTES:
@@ -88,60 +102,56 @@ async def upload_dataset(
                         detail="File exceeds the 10 MB size limit.",
                     )
                 buffer.write(chunk)
-    except HTTPException:
-        destination.unlink(missing_ok=True)
-        raise
-    finally:
-        await file.close()
 
-    if total_bytes == 0:
-        destination.unlink(missing_ok=True)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded file is empty.",
-        )
+        if total_bytes == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Uploaded file is empty.",
+            )
 
-    try:
-        df = load_csv(destination)
-        df.columns = sanitize_column_names(df.columns.tolist())
-    except ValueError as exc:
-        destination.unlink(missing_ok=True)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
+        try:
+            df = load_csv(temp_path)
+            df.columns = sanitize_column_names(df.columns.tolist())
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
 
-    try:
-        save_dataframe_to_postgres(df, table_name, db)
-        dataset_record = Dataset(
-            id=dataset_uuid,
-            owner_id=current_user.id,
+        try:
+            save_dataframe_to_postgres(df, table_name, db)
+            dataset_record = Dataset(
+                id=dataset_uuid,
+                owner_id=current_user.id,
+                original_filename=file.filename,
+                table_name=table_name,
+                size_bytes=total_bytes,
+                row_count=len(df),
+                column_count=len(df.columns),
+            )
+            db.add(dataset_record)
+            db.commit()
+        except SQLAlchemyError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to store dataset in database.",
+            ) from exc
+
+        return DatasetUploadResponse(
+            dataset_id=dataset_id,
             original_filename=file.filename,
             table_name=table_name,
             size_bytes=total_bytes,
             row_count=len(df),
             column_count=len(df.columns),
+            columns=df.columns.tolist(),
+            status="uploaded",
         )
-        db.add(dataset_record)
-        db.commit()
-    except SQLAlchemyError as exc:
-        db.rollback()
-        destination.unlink(missing_ok=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to store dataset in database.",
-        ) from exc
-
-    return DatasetUploadResponse(
-        dataset_id=dataset_id,
-        original_filename=file.filename,
-        table_name=table_name,
-        size_bytes=total_bytes,
-        row_count=len(df),
-        column_count=len(df.columns),
-        columns=df.columns.tolist(),
-        status="uploaded",
-    )
+    finally:
+        await file.close()
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
 
 
 @router.get(
@@ -155,25 +165,62 @@ def get_dataset_profile(
     current_user: User = Depends(get_current_user),
 ):
     """
-    Generate and return a statistical profile for an uploaded dataset owned by
-    the authenticated user.
+    Generate and return a statistical profile directly from PostgreSQL for an
+    uploaded dataset owned by the authenticated user.
     """
-    get_owned_dataset(dataset_id, current_user, db)
-
-    file_path = DATA_DIR / f"{dataset_id}.csv"
-    if not file_path.exists():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Dataset '{dataset_id}' not found.",
-        )
+    dataset = get_owned_dataset(dataset_id, current_user, db)
 
     try:
-        df = load_csv(file_path)
-        df.columns = sanitize_column_names(df.columns.tolist())
+        df = load_table_as_dataframe(db, dataset.table_name)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
+    except SQLAlchemyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to load dataset from database: {exc.__class__.__name__}",
+        ) from exc
 
     return generate_dataset_profile(df, str(dataset_id))
+
+
+@router.delete(
+    "/{dataset_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_dataset(
+    dataset_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Delete an owned dataset, dropping its PostgreSQL table and cascading all
+    associated conversations and messages in a single transaction.
+    """
+    dataset = get_owned_dataset(dataset_id, current_user, db)
+
+    if not SAFE_TABLE_NAME_PATTERN.fullmatch(dataset.table_name):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Dataset table identifier failed safety validation.",
+        )
+
+    try:
+        db.execute(text(f'DROP TABLE IF EXISTS "{dataset.table_name}"'))
+        db.delete(dataset)
+        db.commit()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to delete dataset: {exc.__class__.__name__}",
+        ) from exc
+
+    # Best-effort cleanup for CSVs uploaded prior to stateless storage
+    legacy_csv = LEGACY_DATA_DIR / f"{dataset_id}.csv"
+    if legacy_csv.exists():
+        legacy_csv.unlink(missing_ok=True)
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

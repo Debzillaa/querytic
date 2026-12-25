@@ -1,8 +1,12 @@
 import { BarChart3, LayoutGrid, LogOut, Sparkles } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError } from "./api/client";
-import { fetchDatasetProfile, listDatasets } from "./api/datasets";
+import {
+  deleteDataset,
+  fetchDatasetProfile,
+  listDatasets,
+} from "./api/datasets";
 import { AskPanel } from "./components/AskPanel";
 import { AuthForm } from "./components/AuthForm";
 import { CorrelationsPanel } from "./components/CorrelationsPanel";
@@ -35,6 +39,11 @@ function AuthenticatedWorkspace() {
   const [profileReloadKey, setProfileReloadKey] = useState(0);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("profile");
+  const datasetsRef = useRef<DatasetSummary[]>([]);
+
+  useEffect(() => {
+    datasetsRef.current = datasets;
+  }, [datasets]);
 
   useEffect(() => {
     let cancelled = false;
@@ -127,6 +136,18 @@ function AuthenticatedWorkspace() {
     [],
   );
 
+  const handleDeleteDataset = useCallback(async (datasetId: string) => {
+    await deleteDataset(datasetId);
+    const remaining = datasetsRef.current.filter((d) => d.id !== datasetId);
+    setDatasets(remaining);
+    setSelectedDatasetId((current) =>
+      current === datasetId ? (remaining[0]?.id ?? null) : current,
+    );
+    if (remaining.length === 0) {
+      setActiveTab("profile");
+    }
+  }, []);
+
   const selectedDataset =
     datasets.find((item) => item.id === selectedDatasetId) ?? null;
 
@@ -173,6 +194,7 @@ function AuthenticatedWorkspace() {
           error={datasetsError}
           onSelect={(id) => setSelectedDatasetId(id)}
           onRetry={() => setDatasetsReloadKey((k) => k + 1)}
+          onDelete={handleDeleteDataset}
           onUploadComplete={handleUploadComplete}
         />
 

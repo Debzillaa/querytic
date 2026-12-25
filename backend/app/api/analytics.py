@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -32,6 +32,7 @@ from app.schemas.nl_query import (
 )
 from app.services.conversation_service import (
     build_conversation_context,
+    delete_conversation,
     get_conversation_detail,
     get_existing_conversation,
     list_dataset_conversations,
@@ -334,3 +335,25 @@ def get_conversation(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         ) from exc
+
+
+@router.delete(
+    "/{dataset_id}/conversations/{conversation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def remove_conversation(
+    dataset_id: UUID,
+    conversation_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a saved conversation and all of its messages for an owned dataset."""
+    get_owned_dataset(dataset_id, current_user, db)
+    try:
+        delete_conversation(db, dataset_id, conversation_id)
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

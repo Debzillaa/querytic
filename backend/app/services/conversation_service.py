@@ -86,7 +86,7 @@ def save_conversation_turn(
         title = question.strip()[:80]
         conversation = Conversation(dataset_id=dataset_id, title=title)
         db.add(conversation)
-        db.flush()  # Assigns conversation.id within the transaction
+        db.flush()
 
     current_max = db.scalar(
         select(func.max(ConversationMessage.turn_number)).where(
@@ -127,3 +127,14 @@ def get_conversation_detail(
     conversation_id: UUID,
 ) -> Conversation:
     return get_existing_conversation(db, dataset_id, conversation_id)
+
+
+def delete_conversation(
+    db: Session,
+    dataset_id: UUID,
+    conversation_id: UUID,
+) -> None:
+    """Delete a conversation scoped to dataset_id (cascades child messages)."""
+    conversation = get_existing_conversation(db, dataset_id, conversation_id)
+    db.delete(conversation)
+    db.commit()

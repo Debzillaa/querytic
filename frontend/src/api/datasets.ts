@@ -29,6 +29,12 @@ export function fetchDatasetProfile(
   );
 }
 
+export function deleteDataset(datasetId: string): Promise<void> {
+  return apiRequest<void>(`/api/datasets/${datasetId}`, {
+    method: "DELETE",
+  });
+}
+
 export function fetchDatasetCorrelations(
   datasetId: string,
   method: CorrelationMethod = "pearson",
