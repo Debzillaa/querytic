@@ -3,6 +3,7 @@ import {
   FileSpreadsheet,
   Loader2,
   RefreshCw,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { useState } from "react";
@@ -16,10 +17,12 @@ interface DatasetSidebarProps {
   datasets: DatasetSummary[];
   selectedDatasetId: string | null;
   isLoading: boolean;
+  isLoadingSample: boolean;
   error: string | null;
   onSelect: (datasetId: string) => void;
   onRetry: () => void;
   onDelete: (datasetId: string) => Promise<void>;
+  onLoadSample: () => Promise<void>;
   onUploadComplete: (uploaded: DatasetUploadResponse) => Promise<void> | void;
 }
 
@@ -27,10 +30,12 @@ export function DatasetSidebar({
   datasets,
   selectedDatasetId,
   isLoading,
+  isLoadingSample,
   error,
   onSelect,
   onRetry,
   onDelete,
+  onLoadSample,
   onUploadComplete,
 }: DatasetSidebarProps) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -56,8 +61,8 @@ export function DatasetSidebar({
 
   return (
     <aside className="flex w-full shrink-0 flex-col border-b border-slate-800 bg-slate-900/50 md:w-72 md:border-r md:border-b-0">
-      <div className="border-b border-slate-800 p-4">
-        <div className="mb-3 flex items-center justify-between">
+      <div className="space-y-2.5 border-b border-slate-800 p-4">
+        <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-slate-400 uppercase">
             <Database className="h-3.5 w-3.5 text-indigo-400" />
             <span>Datasets</span>
@@ -78,6 +83,20 @@ export function DatasetSidebar({
         </div>
 
         <CsvUploader compact onUploadComplete={onUploadComplete} />
+
+        <button
+          type="button"
+          disabled={isLoadingSample}
+          onClick={() => void onLoadSample()}
+          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-950/70 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-indigo-500/50 hover:bg-slate-900 hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {isLoadingSample ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
+          ) : (
+            <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+          )}
+          {isLoadingSample ? "Loading sample..." : "Try sample dataset"}
+        </button>
       </div>
 
       <div className="max-h-64 flex-1 overflow-y-auto p-3 md:max-h-none">
@@ -112,7 +131,7 @@ export function DatasetSidebar({
           </div>
         ) : datasets.length === 0 ? (
           <div className="rounded-lg border border-dashed border-slate-800 p-4 text-center text-xs text-slate-500">
-            No datasets yet. Upload a CSV above to start exploring.
+            No datasets yet. Upload a CSV or load the sample above.
           </div>
         ) : (
           <ul className="space-y-1.5">

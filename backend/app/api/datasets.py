@@ -8,6 +8,7 @@ from fastapi import (
     Depends,
     File,
     HTTPException,
+    Query,
     Response,
     UploadFile,
     status,
@@ -24,6 +25,7 @@ from app.models.dataset import Dataset
 from app.models.user import User
 from app.schemas.dataset import (
     DatasetProfileResponse,
+    DatasetRowsResponse,
     DatasetSummary,
     DatasetUploadResponse,
 )
@@ -37,6 +39,13 @@ from app.services.profiling_service import generate_dataset_profile
 router = APIRouter(prefix="/api/datasets", tags=["Datasets"])
 
 LEGACY_DATA_DIR = Path(__file__).resolve().parents[3] / "data"
+SAMPLE_CSV_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "eval"
+    / "fixtures"
+    / "benchmark_sales.csv"
+)
+SAMPLE_DISPLAY_NAME = "sample_sales.csv"
 SAFE_TABLE_NAME_PATTERN = re.compile(r"^ds_[a-zA-Z0-9_]+$")
 
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB limit
@@ -152,6 +161,119 @@ async def upload_dataset(
         await file.close()
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
+
+
+@router.post(
+    "/sample",
+    response_model=DatasetUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def load_sample_dataset(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Create a personal copy of the built-in benchmark sales CSV for the
+    authenticated user so they can explore Querytic without uploading a file.
+    """
+    if not SAMPLE_CSV_PATH.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Sample dataset fixture is not available on this server.",
+        )
+
+    dataset_uuid = uuid4()
+    dataset_id = str(dataset_uuid)
+    table_name = f"ds_{dataset_uuid.hex}"
+    size_bytes = SAMPLE_CSV_PATH.stat().st_size
+
+    try:
+        df = load_csv(SAMPLE_CSV_PATH)
+        df.columns = sanitize_column_names(df.columns.tolist())
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to parse sample dataset: {exc}",
+        ) from exc
+
+    try:
+        save_dataframe_to_postgres(df, table_name, db)
+        dataset_record = Dataset(
+            id=dataset_uuid,
+            owner_id=current_user.id,
+            original_filename=SAMPLE_DISPLAY_NAME,
+            table_name=table_name,
+            size_bytes=size_bytes,
+            row_count=len(df),
+            column_count=len(df.columns),
+        )
+        db.add(dataset_record)
+        db.commit()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load sample dataset into database.",
+        ) from exc
+
+    return DatasetUploadResponse(
+        dataset_id=dataset_id,
+        original_filename=SAMPLE_DISPLAY_NAME,
+        table_name=table_name,
+        size_bytes=size_bytes,
+        row_count=len(df),
+        column_count=len(df.columns),
+        columns=df.columns.tolist(),
+        status="uploaded",
+    )
+
+
+@router.get(
+    "/{dataset_id}/rows",
+    response_model=DatasetRowsResponse,
+    status_code=status.HTTP_200_OK,
+)
+def get_dataset_rows(
+    dataset_id: UUID,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Return a paginated slice of raw rows from an owned dataset table.
+    """
+    dataset = get_owned_dataset(dataset_id, current_user, db)
+
+    if not SAFE_TABLE_NAME_PATTERN.fullmatch(dataset.table_name):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Dataset table identifier failed safety validation.",
+        )
+
+    stmt = text(
+        f'SELECT * FROM "{dataset.table_name}" LIMIT :limit OFFSET :offset'
+    )
+    try:
+        result = db.execute(stmt, {"limit": limit, "offset": offset})
+        columns = list(result.keys())
+        rows = [dict(row._mapping) for row in result.fetchall()]
+    except SQLAlchemyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to read dataset rows: {exc.__class__.__name__}",
+        ) from exc
+
+    total_rows = int(dataset.row_count)
+    return DatasetRowsResponse(
+        dataset_id=str(dataset_id),
+        total_rows=total_rows,
+        limit=limit,
+        offset=offset,
+        has_more=(offset + len(rows)) < total_rows,
+        columns=columns,
+        rows=rows,
+    )
 
 
 @router.get(

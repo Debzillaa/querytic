@@ -1,3 +1,5 @@
+from typing import Any
+
 from datetime import datetime
 from uuid import UUID
 
@@ -62,3 +64,12 @@ class DatasetProfileResponse(BaseModel):
     duplicate_rows: int
     memory_usage_bytes: int
     columns: list[ColumnProfile]
+
+class DatasetRowsResponse(BaseModel):
+    dataset_id: str
+    total_rows: int
+    limit: int
+    offset: int
+    has_more: bool
+    columns: list[str]
+    rows: list[dict[str, Any]]

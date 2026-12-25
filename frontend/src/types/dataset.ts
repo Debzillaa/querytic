@@ -19,6 +19,16 @@ export interface DatasetUploadResponse {
   status: string;
 }
 
+export interface DatasetRowsResponse {
+  dataset_id: string;
+  total_rows: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+  columns: string[];
+  rows: Record<string, unknown>[];
+}
+
 export interface TopValue {
   value: string | number | boolean | null;
   count: number;
@@ -68,4 +78,30 @@ export interface CorrelationResponse {
   numeric_columns: string[];
   matrix: Record<string, Record<string, number | null>>;
   top_pairs: CorrelationPair[];
+}
+
+export type TimeSeriesFreq = "D" | "W" | "M" | "Q" | "Y";
+export type TimeSeriesAgg = "sum" | "mean" | "count" | "min" | "max";
+
+export interface TimeSeriesRequest {
+  date_column: string;
+  value_column: string;
+  freq: TimeSeriesFreq;
+  agg: TimeSeriesAgg;
+}
+
+export interface TimeSeriesPoint {
+  period?: string;
+  date?: string;
+  timestamp?: string;
+  value: number | null;
+}
+
+export interface TimeSeriesResponse {
+  dataset_id: string;
+  date_column: string;
+  value_column: string;
+  freq: TimeSeriesFreq;
+  agg: TimeSeriesAgg;
+  points: TimeSeriesPoint[];
 }

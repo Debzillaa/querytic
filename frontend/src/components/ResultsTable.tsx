@@ -1,10 +1,13 @@
-import { Table2 } from "lucide-react";
+import { Download, Table2 } from "lucide-react";
+
+import { exportRowsToCsv } from "../utils/csv";
 
 interface ResultsTableProps {
   columns: string[];
   rows: Record<string, unknown>[];
   rowCount: number;
   isPreview?: boolean;
+  exportFilename?: string;
 }
 
 function renderCellValue(value: unknown): string {
@@ -29,6 +32,7 @@ export function ResultsTable({
   rows,
   rowCount,
   isPreview = false,
+  exportFilename = "querytic-results",
 }: ResultsTableProps) {
   if (rows.length === 0 || columns.length === 0) {
     return (
@@ -40,7 +44,7 @@ export function ResultsTable({
 
   return (
     <div className="overflow-hidden rounded-lg border border-slate-800 bg-slate-950/60">
-      <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2">
         <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
           <Table2 className="h-3.5 w-3.5 text-slate-500" />
           <span>
@@ -49,11 +53,22 @@ export function ResultsTable({
               : `${rowCount} row${rowCount === 1 ? "" : "s"} returned`}
           </span>
         </div>
-        {isPreview && (
-          <span className="text-[10px] text-slate-500">
-            History stores up to 3 preview rows per turn
-          </span>
-        )}
+
+        <div className="flex items-center gap-2">
+          {isPreview && (
+            <span className="hidden text-[10px] text-slate-500 sm:inline">
+              History stores up to 3 preview rows per turn
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => exportRowsToCsv(columns, rows, exportFilename)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 transition hover:border-slate-700 hover:text-white"
+          >
+            <Download className="h-3 w-3 text-indigo-400" />
+            Download CSV
+          </button>
+        </div>
       </div>
 
       <div className="max-h-72 overflow-auto">
