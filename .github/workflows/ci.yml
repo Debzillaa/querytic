@@ -55,17 +55,31 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Initialize querytic_readonly role
+        run: |
+          sudo apt-get update && sudo apt-get install -y postgresql-client
+          PGPASSWORD=ci_password psql -h localhost -U querytic_user -d querytic_db -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE querytic_readonly WITH LOGIN PASSWORD 'ci_ro_password';
+          GRANT CONNECT ON DATABASE querytic_db TO querytic_readonly;
+          GRANT USAGE ON SCHEMA public TO querytic_readonly;
+          ALTER ROLE querytic_readonly SET statement_timeout = '5s';
+          ALTER DEFAULT PRIVILEGES FOR ROLE querytic_user IN SCHEMA public
+            GRANT SELECT ON TABLES TO querytic_readonly;
+          SQL
+
       - name: Verify Alembic migrations (upgrade / downgrade / upgrade)
         run: |
           alembic upgrade head
           alembic downgrade base
           alembic upgrade head
 
-      - name: Run pytest suite
+      - name: Run pytest suite (including Layer-3 PG role isolation)
+        env:
+          RUN_PG_SECURITY_TESTS: "1"
         run: pytest -v
 
   frontend:
-    name: Frontend (Typecheck + Build)
+    name: Frontend (Typecheck + Test + Build)
     runs-on: ubuntu-latest
 
     defaults:
@@ -88,6 +102,9 @@ jobs:
 
       - name: Type-check TypeScript
         run: npx tsc --noEmit
+
+      - name: Run frontend unit tests
+        run: npm test
 
       - name: Build production bundle
         run: npm run build

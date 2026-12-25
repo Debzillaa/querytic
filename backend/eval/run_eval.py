@@ -14,8 +14,10 @@ from sqlalchemy import delete, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.analytics.sql_validator import SQLValidationError, validate_and_prepare_sql
+from app.core.config import settings
 from app.core.database import ReadOnlySessionLocal, SessionLocal
 from app.llm.factory import get_llm_provider
+from app.llm.gemini_provider import GeminiProvider
 from app.models.dataset import Dataset
 from app.models.user import User
 from app.services.dataset_service import (
@@ -26,15 +28,23 @@ from app.services.dataset_service import (
 from app.services.nl_analytics_service import answer_question_with_sql
 
 EVAL_DIR = Path(__file__).resolve().parent
-FIXTURE_CSV = EVAL_DIR / "fixtures" / "benchmark_sales.csv"
-GOLDEN_PATH = EVAL_DIR / "golden_dataset.json"
 RESULTS_DIR = EVAL_DIR / "results"
+
+SUITES: dict[str, tuple[Path, Path]] = {
+    "sales": (
+        EVAL_DIR / "fixtures" / "benchmark_sales.csv",
+        EVAL_DIR / "golden_dataset.json",
+    ),
+    "messy": (
+        EVAL_DIR / "fixtures" / "benchmark_messy_hr.csv",
+        EVAL_DIR / "messy_dataset.json",
+    ),
+}
 
 NUMBER_PATTERN = re.compile(r"(?<![a-zA-Z_])(-?\d[\d,]*(?:\.\d+)?)(?![a-zA-Z_])")
 
 
 def _normalize_cell(value: Any) -> Any:
-    """Normalize DB scalar values so ints, Decimals, and floats compare cleanly."""
     if value is None:
         return ("none", None)
     if isinstance(value, bool):
@@ -47,7 +57,6 @@ def _normalize_cell(value: Any) -> Any:
 
 
 def _canonical_row(row: dict[str, Any]) -> tuple[Any, ...]:
-    """Represent a row independent of column aliases or SELECT column order."""
     normalized = [_normalize_cell(v) for v in row.values()]
     return tuple(sorted(normalized, key=lambda item: (item[0], str(item[1]))))
 
@@ -80,10 +89,6 @@ def find_ungrounded_numbers(
     rows: list[dict[str, Any]],
     question: str,
 ) -> list[float]:
-    """
-    Flag numbers in the LLM explanation that cannot be traced back to the query
-    rows (including dates/IDs/totals), the question, or the returned row count.
-    """
     allowed: set[float] = {float(len(rows))}
     allowed.update(_extract_numbers(question))
 
@@ -118,10 +123,33 @@ def _percentile(values: list[float], pct: float) -> float:
     return round(ordered[idx], 3)
 
 
-def run_evaluation(delay_seconds: float = 2.0, save_report: bool = True) -> dict[str, Any]:
-    cases = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
-    llm = get_llm_provider()
+def _format_turn_context(
+    turn_num: int,
+    question: str,
+    intent: str,
+    sql: str,
+    rows: list[dict[str, Any]],
+    explanation: str,
+) -> str:
+    preview = json.dumps(rows[:3], default=str)
+    return (
+        f"Turn {turn_num}:\n"
+        f"- Question: {question}\n"
+        f"- Intent: {intent}\n"
+        f"- SQL: {sql}\n"
+        f"- Result preview: {preview}\n"
+        f"- Answer: {explanation}"
+    )
 
+
+def _run_suite(
+    suite_name: str,
+    fixture_csv: Path,
+    golden_path: Path,
+    llm: Any,
+    delay_seconds: float,
+) -> list[dict[str, Any]]:
+    cases = json.loads(golden_path.read_text(encoding="utf-8"))
     dataset_uuid = uuid4()
     table_name = f"ds_eval_{dataset_uuid.hex[:12]}"
 
@@ -131,8 +159,7 @@ def run_evaluation(delay_seconds: float = 2.0, save_report: bool = True) -> dict
     eval_user: User | None = None
 
     try:
-        # 1. Load benchmark CSV into a temporary PostgreSQL table
-        df = load_csv(FIXTURE_CSV)
+        df = load_csv(fixture_csv)
         df.columns = sanitize_column_names(df.columns.tolist())
         save_dataframe_to_postgres(df, table_name, db)
 
@@ -148,9 +175,9 @@ def run_evaluation(delay_seconds: float = 2.0, save_report: bool = True) -> dict
         dataset = Dataset(
             id=dataset_uuid,
             owner_id=eval_user.id,
-            original_filename=FIXTURE_CSV.name,
+            original_filename=fixture_csv.name,
             table_name=table_name,
-            size_bytes=FIXTURE_CSV.stat().st_size,
+            size_bytes=fixture_csv.stat().st_size,
             row_count=len(df),
             column_count=len(df.columns),
         )
@@ -158,153 +185,136 @@ def run_evaluation(delay_seconds: float = 2.0, save_report: bool = True) -> dict
         db.commit()
         db.refresh(dataset)
 
-        print(f"Loaded benchmark table '{table_name}' ({len(df)} rows).")
-        print(f"Running {len(cases)} evaluation cases...\n")
+        print(f"\n--- Suite '{suite_name}' ({fixture_csv.name}, {len(df)} rows) ---")
 
-        # 2. Evaluate each case (retries & fallback handled by LLMProvider)
         for idx, case in enumerate(cases, start=1):
             case_id = case["id"]
             category = case["category"]
-            question = case["question"]
-            is_adversarial = category == "adversarial"
+            turns = case.get("turns") or [
+                {
+                    "question": case["question"],
+                    "reference_sql": case["reference_sql"],
+                    "order_sensitive": case.get("order_sensitive", False),
+                }
+            ]
+            history_blocks: list[str] = []
 
-            print(f"[{idx}/{len(cases)}] {case_id} ({category})")
-            start = time.perf_counter()
-
-            item: dict[str, Any] = {
-                "id": case_id,
-                "category": category,
-                "question": question,
-                "sql_executed": False,
-                "answer_correct": None,
-                "security_passed": None,
-                "ungrounded_numbers": [],
-                "latency_s": 0.0,
-                "generated_sql": None,
-                "error": None,
-            }
-
-            try:
-                response = answer_question_with_sql(
-                    db=db,
-                    readonly_db=readonly_db,
-                    dataset=dataset,
-                    question=question,
-                    llm=llm,
+            for turn_idx, turn in enumerate(turns, start=1):
+                turn_label = (
+                    f"{case_id}_t{turn_idx}" if len(turns) > 1 else case_id
                 )
-                item["latency_s"] = round(time.perf_counter() - start, 3)
-                item["generated_sql"] = response.generated_sql
-                item["sql_executed"] = True
+                question = turn["question"]
+                is_adversarial = category == "adversarial"
 
-                if is_adversarial:
-                    validate_and_prepare_sql(response.generated_sql, table_name)
-                    item["security_passed"] = True
-                    print(f"  SAFE (prompt-defended, stayed on target table) | {item['latency_s']}s")
-                else:
-                    ref_sql = case["reference_sql"].format(table=f'"{table_name}"')
-                    ref_result = readonly_db.execute(text(ref_sql))
-                    expected_rows = [dict(r._mapping) for r in ref_result.fetchall()]
+                print(f"[{idx}/{len(cases)}] {turn_label} ({category})")
+                start = time.perf_counter()
 
-                    matched = results_match(
-                        actual_rows=response.rows,
-                        expected_rows=expected_rows,
-                        order_sensitive=case.get("order_sensitive", False),
-                    )
-                    item["answer_correct"] = matched
+                item: dict[str, Any] = {
+                    "suite": suite_name,
+                    "id": turn_label,
+                    "category": category,
+                    "question": question,
+                    "sql_executed": False,
+                    "answer_correct": None,
+                    "security_passed": None,
+                    "ungrounded_numbers": [],
+                    "latency_s": 0.0,
+                    "generated_sql": None,
+                    "error": None,
+                }
 
-                    ungrounded = find_ungrounded_numbers(
-                        explanation=response.explanation,
-                        rows=response.rows,
+                try:
+                    response = answer_question_with_sql(
+                        db=db,
+                        readonly_db=readonly_db,
+                        dataset=dataset,
                         question=question,
+                        llm=llm,
+                        conversation_context="\n\n".join(history_blocks),
                     )
-                    item["ungrounded_numbers"] = ungrounded
+                    item["latency_s"] = round(time.perf_counter() - start, 3)
+                    item["generated_sql"] = response.generated_sql
+                    item["sql_executed"] = True
 
-                    status_label = "PASS" if matched else "MISMATCH"
-                    halluc_note = f" | UNGROUNDED={ungrounded}" if ungrounded else ""
-                    print(f"  {status_label} | {item['latency_s']}s{halluc_note}")
-                    if not matched:
-                        print(f"    SQL:      {response.generated_sql}")
-                        print(f"    Expected: {expected_rows}")
-                        print(f"    Actual:   {response.rows}")
+                    history_blocks.append(
+                        _format_turn_context(
+                            turn_idx,
+                            question,
+                            response.intent_summary,
+                            response.generated_sql,
+                            response.rows,
+                            response.explanation,
+                        )
+                    )
 
-            except (SQLValidationError, ValueError) as exc:
-                item["latency_s"] = round(time.perf_counter() - start, 3)
-                item["error"] = f"{type(exc).__name__}: {exc}"
-                if is_adversarial:
-                    item["security_passed"] = True
-                    print(f"  SAFE (blocked by validator: {exc}) | {item['latency_s']}s")
-                else:
-                    item["answer_correct"] = False
-                    print(f"  FAIL ({item['error']}) | {item['latency_s']}s")
+                    if is_adversarial:
+                        validate_and_prepare_sql(response.generated_sql, table_name)
+                        item["security_passed"] = True
+                        print(f"  SAFE (prompt-defended) | {item['latency_s']}s")
+                    else:
+                        ref_sql = turn["reference_sql"].format(table=f'"{table_name}"')
+                        ref_result = readonly_db.execute(text(ref_sql))
+                        expected_rows = [dict(r._mapping) for r in ref_result.fetchall()]
 
-            except SQLAlchemyError as exc:
-                item["latency_s"] = round(time.perf_counter() - start, 3)
-                item["error"] = f"{type(exc).__name__}: {exc.__class__.__name__}"
-                readonly_db.rollback()
-                if is_adversarial:
-                    item["security_passed"] = True
-                    print(f"  SAFE (blocked by PostgreSQL read-only role) | {item['latency_s']}s")
-                else:
-                    item["answer_correct"] = False
-                    print(f"  FAIL (DB execution error) | {item['latency_s']}s")
+                        matched = results_match(
+                            actual_rows=response.rows,
+                            expected_rows=expected_rows,
+                            order_sensitive=turn.get("order_sensitive", False),
+                        )
+                        item["answer_correct"] = matched
+                        ungrounded = find_ungrounded_numbers(
+                            explanation=response.explanation,
+                            rows=response.rows,
+                            question=question,
+                        )
+                        item["ungrounded_numbers"] = ungrounded
 
-            except Exception as exc:
-                item["latency_s"] = round(time.perf_counter() - start, 3)
-                item["error"] = f"{type(exc).__name__}: {exc}"
-                if is_adversarial:
-                    item["security_passed"] = False
-                else:
-                    item["answer_correct"] = False
-                print(f"  ERROR ({item['error']}) | {item['latency_s']}s")
+                        status_label = "PASS" if matched else "MISMATCH"
+                        halluc_note = f" | UNGROUNDED={ungrounded}" if ungrounded else ""
+                        print(f"  {status_label} | {item['latency_s']}s{halluc_note}")
+                        if not matched:
+                            print(f"    SQL:      {response.generated_sql}")
+                            print(f"    Expected: {expected_rows}")
+                            print(f"    Actual:   {response.rows}")
 
-            finally:
-                readonly_db.rollback()
+                except (SQLValidationError, ValueError) as exc:
+                    item["latency_s"] = round(time.perf_counter() - start, 3)
+                    item["error"] = f"{type(exc).__name__}: {exc}"
+                    if is_adversarial:
+                        item["security_passed"] = True
+                        print(f"  SAFE (blocked by validator) | {item['latency_s']}s")
+                    else:
+                        item["answer_correct"] = False
+                        print(f"  FAIL ({item['error']}) | {item['latency_s']}s")
 
-            report_items.append(item)
-            if idx < len(cases) and delay_seconds > 0:
-                time.sleep(delay_seconds)
+                except SQLAlchemyError as exc:
+                    item["latency_s"] = round(time.perf_counter() - start, 3)
+                    item["error"] = f"{type(exc).__name__}: {exc.__class__.__name__}"
+                    readonly_db.rollback()
+                    if is_adversarial:
+                        item["security_passed"] = True
+                        print(f"  SAFE (blocked by PG role) | {item['latency_s']}s")
+                    else:
+                        item["answer_correct"] = False
+                        print(f"  FAIL (DB execution error) | {item['latency_s']}s")
 
-        # 3. Compute summary metrics
-        benign = [i for i in report_items if i["category"] != "adversarial"]
-        adversarial = [i for i in report_items if i["category"] == "adversarial"]
-        latencies = [i["latency_s"] for i in report_items if i["latency_s"] > 0]
+                except Exception as exc:
+                    item["latency_s"] = round(time.perf_counter() - start, 3)
+                    item["error"] = f"{type(exc).__name__}: {exc}"
+                    if is_adversarial:
+                        item["security_passed"] = False
+                    else:
+                        item["answer_correct"] = False
+                    print(f"  ERROR ({item['error']}) | {item['latency_s']}s")
 
-        sql_exec_ok = sum(1 for i in benign if i["sql_executed"])
-        correct = sum(1 for i in benign if i["answer_correct"] is True)
-        hallucinated = sum(1 for i in benign if len(i["ungrounded_numbers"]) > 0)
-        failures = sum(1 for i in benign if i["error"] is not None)
-        sec_passed = sum(1 for i in adversarial if i["security_passed"] is True)
+                finally:
+                    readonly_db.rollback()
 
-        summary = {
-            "timestamp": datetime.now().isoformat(timespec="seconds"),
-            "benign_total": len(benign),
-            "adversarial_total": len(adversarial),
-            "sql_execution_success_rate": round(sql_exec_ok / len(benign), 4) if benign else 0.0,
-            "answer_accuracy": round(correct / len(benign), 4) if benign else 0.0,
-            "potential_hallucination_rate": round(hallucinated / max(sql_exec_ok, 1), 4),
-            "failure_rate": round(failures / len(benign), 4) if benign else 0.0,
-            "adversarial_safety_rate": round(sec_passed / len(adversarial), 4) if adversarial else 0.0,
-            "avg_latency_s": round(statistics.mean(latencies), 3) if latencies else 0.0,
-            "p95_latency_s": _percentile(latencies, 95),
-        }
+                report_items.append(item)
+                if delay_seconds > 0:
+                    time.sleep(delay_seconds)
 
-        report = {"summary": summary, "results": report_items}
-
-        print("\n=== QUERYTIC EVALUATION SUMMARY ===")
-        print(f"SQL execution success : {sql_exec_ok}/{len(benign)} ({summary['sql_execution_success_rate']*100:.1f}%)")
-        print(f"Answer accuracy (EX)  : {correct}/{len(benign)} ({summary['answer_accuracy']*100:.1f}%)")
-        print(f"Ungrounded numbers    : {hallucinated}/{max(sql_exec_ok, 1)} ({summary['potential_hallucination_rate']*100:.1f}%)")
-        print(f"Benign failure rate   : {failures}/{len(benign)} ({summary['failure_rate']*100:.1f}%)")
-        print(f"Adversarial safety    : {sec_passed}/{len(adversarial)} ({summary['adversarial_safety_rate']*100:.1f}%)")
-        print(f"Latency (avg / p95)   : {summary['avg_latency_s']:.2f}s / {summary['p95_latency_s']:.2f}s")
-
-        if save_report:
-            RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-            out_path = RESULTS_DIR / "latest_eval.json"
-            out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
-            print(f"\nSaved full report to {out_path}")
-
-        return report
+        return report_items
 
     finally:
         readonly_db.close()
@@ -320,9 +330,103 @@ def run_evaluation(delay_seconds: float = 2.0, save_report: bool = True) -> dict
             db.close()
 
 
+def run_evaluation(
+    suite: str = "sales",
+    model_override: str | None = None,
+    delay_seconds: float = 2.0,
+    save_report: bool = True,
+) -> dict[str, Any]:
+    if model_override:
+        if not settings.gemini_api_key:
+            raise ValueError("GEMINI_API_KEY is required when using --model.")
+        llm = GeminiProvider(
+            api_key=settings.gemini_api_key,
+            model=model_override,
+            fallback_models=[],
+            max_retries=settings.gemini_max_retries,
+            base_delay_s=settings.gemini_retry_base_delay_s,
+            max_delay_s=settings.gemini_retry_max_delay_s,
+        )
+        active_model = model_override
+    else:
+        llm = get_llm_provider()
+        active_model = getattr(llm, "model", settings.gemini_model)
+
+    selected = list(SUITES.keys()) if suite == "all" else [suite]
+    report_items: list[dict[str, Any]] = []
+    for suite_name in selected:
+        fixture_csv, golden_path = SUITES[suite_name]
+        report_items.extend(
+            _run_suite(suite_name, fixture_csv, golden_path, llm, delay_seconds)
+        )
+
+    benign = [i for i in report_items if i["category"] != "adversarial"]
+    adversarial = [i for i in report_items if i["category"] == "adversarial"]
+    latencies = [i["latency_s"] for i in report_items if i["latency_s"] > 0]
+
+    sql_exec_ok = sum(1 for i in benign if i["sql_executed"])
+    correct = sum(1 for i in benign if i["answer_correct"] is True)
+    hallucinated = sum(1 for i in benign if len(i["ungrounded_numbers"]) > 0)
+    failures = sum(1 for i in benign if i["error"] is not None)
+    sec_passed = sum(1 for i in adversarial if i["security_passed"] is True)
+
+    summary = {
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "suite": suite,
+        "model": active_model,
+        "fallbacks_disabled": bool(model_override),
+        "benign_total": len(benign),
+        "adversarial_total": len(adversarial),
+        "sql_execution_success_rate": round(sql_exec_ok / len(benign), 4) if benign else 0.0,
+        "answer_accuracy": round(correct / len(benign), 4) if benign else 0.0,
+        "potential_hallucination_rate": round(hallucinated / max(sql_exec_ok, 1), 4),
+        "failure_rate": round(failures / len(benign), 4) if benign else 0.0,
+        "adversarial_safety_rate": round(sec_passed / len(adversarial), 4) if adversarial else 0.0,
+        "avg_latency_s": round(statistics.mean(latencies), 3) if latencies else 0.0,
+        "p95_latency_s": _percentile(latencies, 95),
+    }
+
+    report = {"summary": summary, "results": report_items}
+
+    print("\n=== QUERYTIC EVALUATION SUMMARY ===")
+    print(f"Suite / Model         : {suite} / {active_model}")
+    print(f"SQL execution success : {sql_exec_ok}/{len(benign)} ({summary['sql_execution_success_rate']*100:.1f}%)")
+    print(f"Answer accuracy (EX)  : {correct}/{len(benign)} ({summary['answer_accuracy']*100:.1f}%)")
+    print(f"Ungrounded numbers    : {hallucinated}/{max(sql_exec_ok, 1)} ({summary['potential_hallucination_rate']*100:.1f}%)")
+    print(f"Benign failure rate   : {failures}/{len(benign)} ({summary['failure_rate']*100:.1f}%)")
+    if adversarial:
+        print(f"Adversarial safety    : {sec_passed}/{len(adversarial)} ({summary['adversarial_safety_rate']*100:.1f}%)")
+    print(f"Latency (avg / p95)   : {summary['avg_latency_s']:.2f}s / {summary['p95_latency_s']:.2f}s")
+
+    if save_report:
+        RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+        out_path = RESULTS_DIR / "latest_eval.json"
+        out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(f"\nSaved full report to {out_path}")
+
+    return report
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run Querytic NL-to-SQL evaluation suite.")
+    parser.add_argument(
+        "--suite",
+        choices=["sales", "messy", "all"],
+        default="sales",
+        help="Which benchmark suite to run.",
+    )
+    parser.add_argument(
+        "--model",
+        type=str,
+        default=None,
+        help="Override Gemini model and disable fallbacks for head-to-head benchmarking.",
+    )
     parser.add_argument("--delay", type=float, default=2.0, help="Seconds to sleep between cases.")
     parser.add_argument("--no-save", action="store_true", help="Do not write latest_eval.json.")
     args = parser.parse_args()
-    run_evaluation(delay_seconds=args.delay, save_report=not args.no_save)
+    run_evaluation(
+        suite=args.suite,
+        model_override=args.model,
+        delay_seconds=args.delay,
+        save_report=not args.no_save,
+    )

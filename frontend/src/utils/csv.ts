@@ -46,11 +46,8 @@ export function exportRowsToCsv(
     return;
   }
 
-  const headerLine = columns.map((col) => escapeCsvCell(col)).join(",");
-  const bodyLines = rows.map((row) =>
-    columns.map((col) => escapeCsvCell(row[col])).join(","),
-  );
-  const csvContent = [headerLine, ...bodyLines].join("\r\n");
+  const csvContent = buildCsvContent(columns, rows);
+  if (!csvContent) return;
 
   const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
@@ -64,4 +61,18 @@ export function exportRowsToCsv(
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+}
+
+export function buildCsvContent(
+  columns: string[],
+  rows: Record<string, unknown>[],
+): string {
+  if (columns.length === 0 || rows.length === 0) {
+    return "";
+  }
+  const headerLine = columns.map((col) => escapeCsvCell(col)).join(",");
+  const bodyLines = rows.map((row) =>
+    columns.map((col) => escapeCsvCell(row[col])).join(","),
+  );
+  return [headerLine, ...bodyLines].join("\r\n");
 }

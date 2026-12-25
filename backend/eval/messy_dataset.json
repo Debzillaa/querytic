@@ -1,0 +1,39 @@
+[
+  {
+    "id": "messy_missing_salary_count",
+    "category": "null_handling",
+    "question": "How many rows have a missing (NULL) annual_salary?",
+    "reference_sql": "SELECT COUNT(*) AS missing_count FROM {table} WHERE annual_salary IS NULL",
+    "order_sensitive": false
+  },
+  {
+    "id": "messy_case_insensitive_engineering",
+    "category": "case_normalization",
+    "question": "What is the average annual_salary for employees in the Engineering department (case-insensitive)? Round to 2 decimal places.",
+    "reference_sql": "SELECT ROUND(CAST(AVG(annual_salary) AS NUMERIC), 2) AS avg_salary FROM {table} WHERE LOWER(department) = 'engineering'",
+    "order_sensitive": false
+  },
+  {
+    "id": "messy_distinct_employees",
+    "category": "deduplication",
+    "question": "How many distinct employee_id values exist in the dataset?",
+    "reference_sql": "SELECT COUNT(DISTINCT employee_id) AS unique_employees FROM {table}",
+    "order_sensitive": false
+  },
+  {
+    "id": "messy_followup_top_earner",
+    "category": "multi_turn",
+    "turns": [
+      {
+        "question": "Who has the highest annual_salary? Return only full_name and annual_salary.",
+        "reference_sql": "SELECT full_name, annual_salary FROM {table} WHERE annual_salary IS NOT NULL ORDER BY annual_salary DESC LIMIT 1",
+        "order_sensitive": true
+      },
+      {
+        "question": "What department and hire_date do they have? Return only department and hire_date.",
+        "reference_sql": "SELECT department, hire_date FROM {table} WHERE full_name = 'Eve Ghosh' LIMIT 1",
+        "order_sensitive": false
+      }
+    ]
+  }
+]
