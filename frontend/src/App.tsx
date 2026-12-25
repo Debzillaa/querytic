@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { ApiError } from "./api/client";
 import { fetchDatasetProfile, listDatasets } from "./api/datasets";
+import { AskPanel } from "./components/AskPanel";
 import { AuthForm } from "./components/AuthForm";
 import { CorrelationsPanel } from "./components/CorrelationsPanel";
 import { CsvUploader } from "./components/CsvUploader";
@@ -257,27 +258,11 @@ function AuthenticatedWorkspace() {
               )}
 
               {activeTab === "ask" && (
-                <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center">
-                  <Sparkles className="mx-auto mb-3 h-7 w-7 text-indigo-400" />
-                  <h2 className="text-base font-medium text-white">
-                    Conversational AI Analytics (Step 21)
-                  </h2>
-                  <p className="mx-auto mt-2 max-w-md text-sm text-slate-400">
-                    Next up: chat interface connected to{" "}
-                    <code className="rounded bg-slate-800 px-1.5 py-0.5 text-xs text-slate-200">
-                      /ask
-                    </code>{" "}
-                    and{" "}
-                    <code className="rounded bg-slate-800 px-1.5 py-0.5 text-xs text-slate-200">
-                      /ask-sql
-                    </code>
-                    , interactive Recharts visualizations driven by{" "}
-                    <code className="rounded bg-slate-800 px-1.5 py-0.5 text-xs text-slate-200">
-                      ChartSpec
-                    </code>
-                    , collapsible SQL inspector, and saved conversation history.
-                  </p>
-                </div>
+                <AskPanel
+                  key={selectedDataset.id}
+                  datasetId={selectedDataset.id}
+                  datasetName={selectedDataset.original_filename}
+                />
               )}
             </div>
           )}
