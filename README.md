@@ -12,7 +12,7 @@
 | **FastAPI Backend**         | JWT authentication, per-user dataset ownership checks, sliding-window rate limiting, Pandas profiling, deterministic analytics endpoints, and provider-agnostic LLM orchestration                 |
 | **Security & Validation**   | Three-layer Text-to-SQL defense: constrained prompting, `sqlglot` AST validation, and a least-privilege PostgreSQL role (`querytic_readonly`) with a `5s` statement timeout                       |
 | **PostgreSQL 16 + Alembic** | Persists `users`, `datasets`, `conversations`, `conversation_messages`, and isolated per-dataset `ds_<uuid>` tables managed via versioned Alembic migrations                                      |
-| **Testing & Evaluation**    | 43 automated `pytest` unit and mocked-LLM API security tests, plus a reproducible live NL-to-SQL benchmark (`backend/eval/`)                                                                      |
+| **Testing & Evaluation**    | 50 automated `pytest` unit and mocked-LLM API security tests, plus a reproducible live NL-to-SQL benchmark (`backend/eval/`)                                                                      |
 
 ---
 
@@ -33,12 +33,13 @@
 
 ### Automated Suite (`pytest`)
 
-- **43 tests passing** with no live Gemini API or PostgreSQL dependency required:
+- **50 tests passing** with no live Gemini API or PostgreSQL dependency required:
   - CSV loading, UTF-8 validation, header sanitization, and profiling stats (`test_dataset_and_profiling.py`)
   - `sqlglot` AST validator checks including multi-statement, DDL/DML, metadata-table, `pg_sleep`, `dblink`, and string-literal false-positive cases (`test_sql_validator.py`)
   - Chart recommendation heuristics including `Decimal` handling and boolean exclusion (`test_viz_engine.py`)
   - Mocked-LLM API security tests confirming compromised SQL never reaches `readonly_db.execute()` (`test_ask_sql_security.py`)
   - Auth (`401`), cross-user ownership (`404`), and sliding-window rate limiting (`429`) tests (`test_ownership_and_rate_limit.py`)
+  - `GeminiProvider` exponential-backoff retry with jitter, `404` instant failover, `401` fast-fail, and candidate deduplication (`test_gemini_provider_retry.py`)
 
 ### Live NL-to-SQL Benchmark (`backend/eval/results/latest_eval.json`)
 
@@ -167,6 +168,5 @@ python -m eval.run_eval
 
 - **Single-process rate limiter:** The current in-memory sliding-window limiter resets on restart and is per worker; multi-worker deployments should back it with Redis.
 - **Browser token storage:** Access tokens are stored in `localStorage` for SPA simplicity; stricter production deployments typically move sessions to `HttpOnly`, `Secure`, `SameSite` cookies.
-- **LLM retry & fallback:** The evaluation harness retries transient `503`/`429` responses, while live `GeminiProvider` calls would benefit from built-in exponential backoff and optional fallback model routing.
 - **Saved history previews:** Reloaded conversation turns store up to 3 preview rows per turn to keep JSON payloads bounded; longer chats beyond 5 turns do not yet use rolling summaries.
 - **Broader evaluation:** Expanding `golden_dataset.json` across multi-domain CSVs (null-heavy, messy dates, duplicate names) and adding semantic-swap checks (LLM-as-a-judge) will give stronger reliability signals.

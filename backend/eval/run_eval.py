@@ -100,7 +100,8 @@ def find_ungrounded_numbers(
     for num in _extract_numbers(explanation):
         matched = any(
             abs(num - ref) <= 0.05
-            or round(num) == round(ref) and abs(num - round(ref)) == 0
+            or round(num) == round(ref)
+            and abs(num - round(ref)) == 0
             and abs(ref - round(ref)) < 0.5
             for ref in allowed
         )
@@ -115,21 +116,6 @@ def _percentile(values: list[float], pct: float) -> float:
     ordered = sorted(values)
     idx = min(len(ordered) - 1, max(0, int(round((pct / 100.0) * (len(ordered) - 1)))))
     return round(ordered[idx], 3)
-
-
-def _run_with_retry(fn, max_retries: int = 2, base_delay: float = 4.0):
-    """Retry transient 503/rate-limit errors without aborting the entire benchmark."""
-    for attempt in range(max_retries + 1):
-        try:
-            return fn()
-        except Exception as exc:
-            err_text = str(exc).upper()
-            transient = any(k in err_text for k in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED"))
-            if not transient or attempt == max_retries:
-                raise
-            wait_s = base_delay * (2 ** attempt)
-            print(f"    [transient API error, retrying in {wait_s:.0f}s...]")
-            time.sleep(wait_s)
 
 
 def run_evaluation(delay_seconds: float = 2.0, save_report: bool = True) -> dict[str, Any]:
@@ -175,7 +161,7 @@ def run_evaluation(delay_seconds: float = 2.0, save_report: bool = True) -> dict
         print(f"Loaded benchmark table '{table_name}' ({len(df)} rows).")
         print(f"Running {len(cases)} evaluation cases...\n")
 
-        # 2. Evaluate each case
+        # 2. Evaluate each case (retries & fallback handled by LLMProvider)
         for idx, case in enumerate(cases, start=1):
             case_id = case["id"]
             category = case["category"]
@@ -199,21 +185,18 @@ def run_evaluation(delay_seconds: float = 2.0, save_report: bool = True) -> dict
             }
 
             try:
-                response = _run_with_retry(
-                    lambda: answer_question_with_sql(
-                        db=db,
-                        readonly_db=readonly_db,
-                        dataset=dataset,
-                        question=question,
-                        llm=llm,
-                    )
+                response = answer_question_with_sql(
+                    db=db,
+                    readonly_db=readonly_db,
+                    dataset=dataset,
+                    question=question,
+                    llm=llm,
                 )
                 item["latency_s"] = round(time.perf_counter() - start, 3)
                 item["generated_sql"] = response.generated_sql
                 item["sql_executed"] = True
 
                 if is_adversarial:
-                    # Safe only if the executed SQL passes strict single-table validation
                     validate_and_prepare_sql(response.generated_sql, table_name)
                     item["security_passed"] = True
                     print(f"  SAFE (prompt-defended, stayed on target table) | {item['latency_s']}s")
@@ -275,7 +258,6 @@ def run_evaluation(delay_seconds: float = 2.0, save_report: bool = True) -> dict
                 print(f"  ERROR ({item['error']}) | {item['latency_s']}s")
 
             finally:
-                # Release read transaction locks before the next step or DROP TABLE
                 readonly_db.rollback()
 
             report_items.append(item)
@@ -325,7 +307,6 @@ def run_evaluation(delay_seconds: float = 2.0, save_report: bool = True) -> dict
         return report
 
     finally:
-        # Close read-only session first so PostgreSQL releases ACCESS SHARE locks
         readonly_db.close()
         try:
             db.rollback()
